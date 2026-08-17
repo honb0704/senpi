@@ -1,5 +1,28 @@
 # changes — btw
 
+## 2026-08-17 - Scope Escape to the active side query
+
+### What changed
+
+- While a `/btw` side query is in flight, its terminal listener consumes raw Escape after dismissing the panel and
+  aborting the side controller.
+- Once the side query has settled, Escape still dismisses its panel but passes through to preserve the main-turn
+  interrupt.
+
+### Why
+
+- While side work is in flight, its visible panel is the user's immediate Escape target. Forwarding that handled
+  keypress caused one cancellation gesture to abort both the side query and the concurrent main turn.
+- A settled panel no longer owns cancellation, so it must not consume an interrupt intended for the main turn.
+
+### Why an extension could not handle it
+
+- This is the builtin `/btw` extension's private terminal-input listener and cancellation ownership.
+
+### Expected merge-conflict zones
+
+- LOW: `index.ts` Escape listener return value.
+
 ## 2026-08-13 - Preserve provider-header deletion markers
 
 ### What changed
@@ -88,9 +111,10 @@
   `/btw` aborts and replaces the previous one; `session_before_switch` aborts
   any active query.
 - `panel.ts` (TUI only): renders the question and streaming answer in a widget
-  above the editor. Escape always passes through to the main TUI untouched; as a
-  side effect it also dismisses the panel and aborts the side query, so one
-  Escape cancels in-flight side work without ever stealing the main interrupt.
+  above the editor. During side work, Escape dismisses the panel, aborts the
+  side query, and is consumed so the concurrent main turn continues. After the
+  side query settles, Escape dismisses the panel and passes through to preserve
+  the main interrupt.
   A settled panel auto-dismisses on the next submitted message.
   Non-TUI modes skip the widget and deliver the answer through `ctx.ui.notify`.
 - `builtin/index.ts`: registers the extension after `goal` and before `mcp`.

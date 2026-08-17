@@ -76,8 +76,12 @@ export default function btwExtension(pi: ExtensionAPI) {
 				});
 				entry.unsubscribeEscape = ctx.ui.onTerminalInput((data) => {
 					if (active !== entry || data !== ESCAPE) return undefined;
+					if (entry.settled) {
+						dismiss(ctx, { abort: false });
+						return undefined;
+					}
 					dismiss(ctx, { abort: true });
-					return undefined;
+					return { consume: true };
 				});
 			}
 

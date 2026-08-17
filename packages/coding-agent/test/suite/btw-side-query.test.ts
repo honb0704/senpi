@@ -1,5 +1,6 @@
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it } from "vitest";
 import { estimateTokens } from "../../src/core/compaction/index.ts";
 import btwExtension from "../../src/core/extensions/builtin/btw/index.ts";
@@ -9,7 +10,11 @@ import {
 	runSideQuery,
 	SIDE_QUERY_INSTRUCTION,
 } from "../../src/core/extensions/builtin/btw/side-query.ts";
+import type { ExtensionUIContext, TerminalInputHandler } from "../../src/core/extensions/types.ts";
+import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
+
+initTheme("dark");
 
 function estimatePromptTokens(context: {
 	systemPrompt?: string;
@@ -251,18 +256,116 @@ describe("runSideQuery", () => {
 
 describe("/btw extension command", () => {
 	const harnesses: Harness[] = [];
-
 	afterEach(() => {
 		while (harnesses.length > 0) {
 			harnesses.pop()?.cleanup();
 		}
 	});
-
 	async function setup() {
 		const harness = await createHarness({ extensionFactories: [btwExtension] });
 		harnesses.push(harness);
 		return harness;
 	}
+	function createUi(
+		captureInput: (handler: TerminalInputHandler) => void,
+		captureWidget?: (key: string, widget: unknown) => void,
+	): ExtensionUIContext {
+		return {
+			select: async () => undefined,
+			confirm: async () => false,
+			input: async () => undefined,
+			notify: () => {},
+			onTerminalInput: (handler) => {
+				captureInput(handler);
+				return () => {};
+			},
+			setStatus: () => {},
+			setWorkingMessage: () => {},
+			setWorkingVisible: () => {},
+			setWorkingIndicator: () => {},
+			setHiddenThinkingLabel: () => {},
+			setWidget: (key, widget) => {
+				if (typeof widget === "function") {
+					widget({ requestRender: () => {} } as TUI, theme);
+				}
+				captureWidget?.(key, widget);
+			},
+			setFooter: () => {},
+			setHeader: () => {},
+			setTitle: () => {},
+			custom: async <T>(): Promise<T> => Promise.reject(new Error("BTW side-query test does not render custom UI")),
+			pasteToEditor: () => {},
+			setEditorText: () => {},
+			getEditorText: () => "",
+			editor: async () => undefined,
+			addAutocompleteProvider: () => {},
+			setEditorComponent: () => {},
+			getEditorComponent: () => undefined,
+			theme,
+			getAllThemes: () => [],
+			getTheme: () => undefined,
+			setTheme: () => ({ success: false, error: "UI not available" }),
+			getToolsExpanded: () => false,
+			setToolsExpanded: () => {},
+		};
+	}
+	it("consumes Escape after dismissing an active side query", async () => {
+		const harness = await setup();
+		let terminalInput: TerminalInputHandler | undefined;
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createUi((handler) => {
+				terminalInput = handler;
+			}),
+		});
+		let sideAborted = false;
+		let sideEntered!: () => void;
+		const sideInFlight = new Promise<void>((resolve) => {
+			sideEntered = resolve;
+		});
+		harness.setResponses([
+			async (_context, options) => {
+				sideEntered();
+				await new Promise<void>((resolve) => {
+					if (options?.signal?.aborted) {
+						sideAborted = true;
+						resolve();
+						return;
+					}
+					options?.signal?.addEventListener("abort", () => {
+						sideAborted = true;
+						resolve();
+					});
+				});
+				throw new Error("aborted");
+			},
+		]);
+		const sidePrompt = harness.session.prompt("/btw cancel me");
+		await sideInFlight;
+		expect(terminalInput?.("\u001b")).toEqual({ consume: true });
+		await sidePrompt;
+		expect(sideAborted).toBe(true);
+	});
+	it("passes Escape through after a side query settles", async () => {
+		const harness = await setup();
+		let terminalInput: TerminalInputHandler | undefined;
+		const widgetClears: boolean[] = [];
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createUi(
+				(handler) => {
+					terminalInput = handler;
+				},
+				(_key, widget) => {
+					widgetClears.push(widget === undefined);
+				},
+			),
+		});
+		harness.setResponses([fauxAssistantMessage("settled side answer")]);
+		await harness.session.prompt("/btw answer immediately");
+		expect(terminalInput?.("\u001b")).toBeUndefined();
+		expect(widgetClears.at(-1)).toBe(true);
+	});
 
 	it("answers a side question without polluting session history", async () => {
 		const harness = await setup();
